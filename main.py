@@ -71,6 +71,16 @@ host's timezone from behind a foreign IP.
 CAMOUFOX_OS pins the OS of the drawn identities ("windows" | "macos" | "linux");
 unset, each context draws its own.
 
+PROXY AND LOOPBACK
+------------------
+The proxy is also what keeps a page away from this host, where news-scraper and
+news-backend listen on loopback without a login. By default Firefox skips the
+proxy for loopback addresses, so a publisher's redirect or script reached them,
+and the internal answer came back as the page. LOOPBACK_THROUGH_PROXY takes that
+exception away. A fetch without a proxy_url has no such protection; news-scraper
+always sends one. After a camoufox upgrade, check with news-scraper's
+bench/loopback.py.
+
 HEADLESS / HEADED MODE
 -----------------------
 Configure via CAMOUFOX_HEADLESS:
@@ -147,6 +157,9 @@ CHALLENGE_POLL_MS   = 500
 # no plateau. Relaunching it every this many fetches keeps the sidecar bounded,
 # for ~5 s per relaunch.
 BROWSER_RECYCLE_AFTER_FETCHES = 50
+
+# Firefox's own switch for "no exception for loopback" (PROXY AND LOOPBACK).
+LOOPBACK_THROUGH_PROXY = {"network.proxy.allow_hijacking_localhost": True}
 
 # Aborting these is safe: no anti-bot sensor is delivered as an image or font.
 BLOCKED_RESOURCE_TYPES: frozenset[str] = frozenset({"image", "media", "font"})
@@ -312,7 +325,9 @@ async def lifespan(application: FastAPI):
 
 
 async def _launch_browser() -> None:
-    launcher = AsyncCamoufox(**_state["launch_kwargs"])
+    # A copy per launch: camoufox adds the preferences of the identity it draws to the dict it is
+    # given, and a relaunch would keep the previous identity's.
+    launcher = AsyncCamoufox(**_state["launch_kwargs"], firefox_user_prefs=dict(LOOPBACK_THROUGH_PROXY))
     browser  = await launcher.__aenter__()
     _state["launcher"] = launcher
     _state["browser"]  = browser
