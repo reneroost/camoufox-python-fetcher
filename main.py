@@ -346,34 +346,32 @@ async def _launch_browser() -> None:
 
 
 async def _close_browser() -> None:
+    """
+    Kills Firefox, so that whatever still waits for it fails, and clears up after it.
+    Asking it to close would wait for ever on a Firefox that is stuck, and there is
+    nothing to save: every fetch has its own context, thrown away at its end.
+    """
     launcher = _state.pop("launcher", None)
-    _state.pop("browser", None)
-    if launcher is not None:
-        try:
-            await launcher.__aexit__(None, None, None)
-        except Exception as exc:
-            log.warning("Error while closing the browser: %s", exc)
-
-
-def _kill_browser() -> None:
-    """
-    Ends Firefox at once, so every call that waits for it fails, and the next fetch
-    relaunches it. close() is no use here: a Firefox that is stuck never answers it.
-    """
-    # Popped, as is_connected() stays true for a moment after the kill.
-    driver = driver_pid(_state.pop("browser"))  # Playwright's Node process; Firefox is its child
+    browser  = _state.pop("browser", None)
+    if launcher is None:
+        return
+    driver = driver_pid(browser)  # Playwright's Node process; Firefox is its child
     for children in Path(f"/proc/{driver}/task").glob("*/children"):
         for pid in children.read_text().split():
             with suppress(ProcessLookupError):
                 os.kill(int(pid), signal.SIGKILL)
+    try:
+        await launcher.__aexit__(None, None, None)
+    except Exception as exc:
+        log.warning("Error while closing the browser: %s", _first_line(exc))
 
 
 async def _ensure_browser():
     """
     The live browser, relaunched first if the previous one has gone.
 
-    Firefox can die under the sidecar (a crash, the unit's MemoryMax, or
-    _kill_browser) while this process stays up. Without this, every later fetch answered
+    Firefox can die under the sidecar (a crash, or the unit's MemoryMax killing
+    it) while this process stays up. Without this, every later fetch answered
     503 and /health "degraded" until someone restarted the service by hand.
     Called under the fetch semaphore, so a relaunch never races a fetch.
     """
@@ -663,7 +661,7 @@ async def execute_fetch(req: CamouFoxFetchRequest) -> CamouFoxFetchResponse:
         if not done:
             log.error("Not done after %d s, killing the browser: %s", limit, req.url)
             fetch.cancel()
-            _kill_browser()
+            await _close_browser()
             await asyncio.gather(fetch, return_exceptions=True)
             return CamouFoxFetchResponse(status_code=0, error=f"not done after {limit} s")
         try:
