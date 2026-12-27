@@ -364,11 +364,11 @@ async def _close_browser() -> None:
     browser  = _state.pop("browser", None)
     if launcher is None:
         return
-    driver = driver_pid(browser)  # Playwright's Node process; Firefox is its child
+    driver = driver_pid(browser)  # Playwright's Node process; Firefox is its child, with a process group of its own
     for children in Path(f"/proc/{driver}/task").glob("*/children"):
         for pid in children.read_text().split():
             with suppress(ProcessLookupError):
-                os.kill(int(pid), signal.SIGKILL)
+                os.killpg(int(pid), signal.SIGKILL)
     try:
         await launcher.__aexit__(None, None, None)
     except Exception as exc:
