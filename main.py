@@ -107,7 +107,7 @@ ENDPOINTS
 ---------
   POST /api/v1/fetch            — fetch a URL with region and proxy context
   GET  /api/v1/browser-version  — {"version": "156.0.1-beta.36", "major": "156"}
-  GET  /health                  — liveness probe
+  GET  /health                  — 200 while Firefox runs, else 503
 """
 
 from __future__ import annotations
@@ -157,6 +157,15 @@ CHALLENGE_STATUSES  = frozenset({403, 503})
 CHALLENGE_MARKERS   = ("_cf_chl_opt", "challenges.cloudflare.com/turnstile")
 CHALLENGE_WAIT_MS   = 15_000
 CHALLENGE_POLL_MS   = 500
+
+# The largest page read, by the size its server declares: what Java accepts (scraper.outbound.max-document-bytes),
+# and light-python-fetcher's limit too. Without it a 300 MB page filled the unit's MemoryMax and
+# Java fetched it again. Firefox does not report what it has received, so a page that declares no
+# size, or unpacks to far more than it declares, still ends at MemoryMax.
+MAX_PAGE_BYTES = 16 * 1024 * 1024
+
+# Must match SidecarClient.ERROR_TOO_LARGE in the Java codebase, which does not retry it.
+ERROR_TOO_LARGE = "too_large"
 
 # Firefox's memory climbs across fetches even though every context is closed:
 # ~4 MB a fetch, from ~1.2 GB to ~1.8 GB over 140 fetches on 2026-10-11, with
@@ -381,7 +390,7 @@ async def _ensure_browser():
 
     Firefox can die under the sidecar (a crash, or the unit's MemoryMax killing
     it) while this process stays up. Without this, every later fetch answered
-    503 and /health "degraded" until someone restarted the service by hand.
+    503 and so did /health until someone restarted the service by hand.
     Called under the fetch semaphore, so a relaunch never races a fetch.
     """
     browser = _state.get("browser")
@@ -574,10 +583,14 @@ async def _execute_fetch(browser, req: CamouFoxFetchRequest) -> CamouFoxFetchRes
             # The latest main-frame document response: after a solved challenge
             # that is the page Cloudflare reloaded into, not the 403 that goto saw.
             last_document: dict[str, object] = {}
+            fetch = asyncio.current_task()
 
             def _track_document(resp) -> None:
                 if resp.frame == page.main_frame and resp.request.is_navigation_request():
                     last_document["response"] = resp
+                    declared = resp.headers.get("content-length", "")
+                    if declared.isdecimal() and int(declared) > MAX_PAGE_BYTES:
+                        fetch.cancel()
 
             page.on("response", _track_document)
 
@@ -673,6 +686,9 @@ async def execute_fetch(req: CamouFoxFetchRequest) -> CamouFoxFetchResponse:
             await _close_browser()
             await asyncio.gather(fetch, return_exceptions=True)
             return CamouFoxFetchResponse(status_code=0, error=f"not done after {limit} s")
+        if fetch.cancelled():  # by its own size check
+            log.warning("Page over %d MB, not read: %s", MAX_PAGE_BYTES >> 20, req.url)
+            return CamouFoxFetchResponse(status_code=0, error=ERROR_TOO_LARGE)
         try:
             return fetch.result()
         except Exception as exc:
@@ -689,7 +705,7 @@ async def get_browser_version() -> dict[str, str]:
     for diagnostics; nothing on the Java side depends on it.
     """
     browser = _state.get("browser")
-    if browser is None:
+    if browser is None or not browser.is_connected():
         raise HTTPException(status_code=503, detail="Browser not available")
     version: str = getattr(browser, "version", "unknown")
     major:   str = version.split(".")[0] if "." in version else version
@@ -697,17 +713,12 @@ async def get_browser_version() -> dict[str, str]:
 
 
 @app.get("/health")
-async def health() -> dict[str, object]:
-    """
-    Liveness probe for systemd and upstream load balancers.
-
-    Returns {"status": "ok"} when the browser process is connected and ready
-    to accept fetch requests. Returns {"status": "degraded"} if the browser
-    process has crashed or not yet finished starting.
-    """
-    browser    = _state.get("browser")
-    connected: bool = browser is not None and browser.is_connected()
-    return {"status": "ok" if connected else "degraded", "browser_connected": connected}
+async def health() -> dict[str, str]:
+    """200 while Firefox runs, 503 while it does not. The next fetch starts it again."""
+    browser = _state.get("browser")
+    if browser is None or not browser.is_connected():
+        raise HTTPException(status_code=503, detail="Browser not available")
+    return {"status": "ok"}
 
 # ── Entry point ───────────────────────────────────────────────────────────────
 
