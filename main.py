@@ -114,12 +114,15 @@ import asyncio
 import logging
 import os
 import random
-from contextlib import asynccontextmanager
+import signal
+from contextlib import asynccontextmanager, suppress
 from enum import Enum
+from pathlib import Path
 from urllib.parse import urlparse
 
 import uvicorn
 from camoufox.async_api import AsyncCamoufox, AsyncNewContext
+from camoufox.utils import driver_pid
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
@@ -352,12 +355,25 @@ async def _close_browser() -> None:
             log.warning("Error while closing the browser: %s", exc)
 
 
+def _kill_browser() -> None:
+    """
+    Ends Firefox at once, so every call that waits for it fails, and the next fetch
+    relaunches it. close() is no use here: a Firefox that is stuck never answers it.
+    """
+    # Popped, as is_connected() stays true for a moment after the kill.
+    driver = driver_pid(_state.pop("browser"))  # Playwright's Node process; Firefox is its child
+    for children in Path(f"/proc/{driver}/task").glob("*/children"):
+        for pid in children.read_text().split():
+            with suppress(ProcessLookupError):
+                os.kill(int(pid), signal.SIGKILL)
+
+
 async def _ensure_browser():
     """
     The live browser, relaunched first if the previous one has gone.
 
-    Firefox can die under the sidecar (a crash, or the unit's MemoryMax killing
-    it) while this process stays up. Without this, every later fetch answered
+    Firefox can die under the sidecar (a crash, the unit's MemoryMax, or
+    _kill_browser) while this process stays up. Without this, every later fetch answered
     503 and /health "degraded" until someone restarted the service by hand.
     Called under the fetch semaphore, so a relaunch never races a fetch.
     """
@@ -642,8 +658,19 @@ async def execute_fetch(req: CamouFoxFetchRequest) -> CamouFoxFetchResponse:
         except Exception as exc:
             log.exception("Could not relaunch the browser: %s", exc)
             raise HTTPException(status_code=503, detail="Browser not available") from exc
+        # The deadline inside bounds most waits, but some calls take none: a page whose script loops
+        # never answers content(), and it would keep the only slot. Java gives up at +5 s.
+        limit = req.timeout_seconds + 2
+        fetch = asyncio.create_task(_execute_fetch(browser, req))
+        done, _ = await asyncio.wait({fetch}, timeout=limit)
+        if not done:
+            log.error("Not done after %d s, killing the browser: %s", limit, req.url)
+            fetch.cancel()
+            _kill_browser()
+            await asyncio.gather(fetch, return_exceptions=True)
+            return CamouFoxFetchResponse(status_code=0, error=f"not done after {limit} s")
         try:
-            return await _execute_fetch(browser, req)
+            return fetch.result()
         except Exception as exc:
             log.exception("camoufox fetch failed for %s: %s", req.url, exc)
             return CamouFoxFetchResponse(status_code=0, error=_first_line(exc))
