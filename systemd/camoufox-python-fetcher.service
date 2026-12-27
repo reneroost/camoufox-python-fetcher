@@ -9,8 +9,9 @@
 #     threads, which is the likely reason the old instance's browser died and stayed dead.
 #   - Memory: ~1.3 GB median, 1.57 GB peak with the browser recycled every 50 fetches. Above
 #     MemoryHigh the kernel reclaims this unit's memory first (into swap, which the runbook adds
-#     on launch); MemoryMax is the hard ceiling, at which the cgroup kills Firefox and the next
-#     fetch relaunches it.
+#     on launch); MemoryMax is the hard ceiling, at which the kernel kills Firefox and the next
+#     fetch relaunches it. That needs OOMPolicy=continue: by default systemd stops the whole
+#     service when the kernel kills one of its processes.
 
 [Unit]
 Description=Camoufox Python Fetcher (Patched Firefox)
@@ -28,6 +29,7 @@ PrivateTmp=yes
 
 MemoryHigh=1700M
 MemoryMax=2G
+OOMPolicy=continue
 TasksMax=512
 
 StandardOutput=journal
