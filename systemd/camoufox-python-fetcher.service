@@ -1,17 +1,14 @@
 # Installed at /etc/systemd/system/camoufox-python-fetcher.service on the prod host, DISABLED until
-# news-scraper switches routes to it (its FETCHERS.md is the runbook). Install or update:
-#
-#   scp systemd/camoufox-python-fetcher.service hetzner-news:camoufox-python-fetcher.service
-#   ssh -t hetzner-news 'sudo install -m 0644 ~/camoufox-python-fetcher.service /etc/systemd/system/ && sudo systemctl daemon-reload && rm ~/camoufox-python-fetcher.service'
+# news-scraper switches routes to it. Its FETCHERS.md is the runbook, installing this file included.
 #
 # Limits are sized from measurements on 2026-10-11 (see main.py, MEMORY):
 #   - TasksMax: Firefox ran ~210 threads, peaking at 264. The previous unit's 100 starved it of
 #     threads, which is the likely reason the old instance's browser died and stayed dead.
-#   - Memory: ~1.3 GB median, 1.57 GB peak with the browser recycled every 50 fetches. Above
-#     MemoryHigh the kernel reclaims this unit's memory first (into swap, which the runbook adds
-#     on launch); MemoryMax is the hard ceiling, at which the kernel kills Firefox and the next
-#     fetch relaunches it. That needs OOMPolicy=continue: by default systemd stops the whole
-#     service when the kernel kills one of its processes.
+#   - Memory: ~1.3 GB median, 1.57 GB peak with the browser recycled every 50 fetches; less since
+#     uBlock Origin went (2026-12-27). Above MemoryHigh the kernel reclaims this unit's memory first
+#     (into swap, which the runbook adds on launch); MemoryMax is the hard ceiling, at which the
+#     kernel kills Firefox and the next fetch relaunches it. That needs OOMPolicy=continue: by
+#     default systemd stops the whole service when the kernel kills one of its processes.
 
 [Unit]
 Description=Camoufox Python Fetcher (Patched Firefox)

@@ -6,7 +6,7 @@ VERSION: 2.0.0
 WHY THIS EXISTS
 ---------------
 camoufox is a patched Firefox build designed for web scraping evasion. It is
-news-scraper's Firefox engine beside the nodriver (Chrome over CDP) sidecar:
+news-scraper's Firefox engine beside the zendriver (Chrome over CDP) sidecar:
 
   - Gecko rendering engine: WebGL renderer, canvas fingerprint, and font metrics
     differ structurally from Chrome's Blink stack, bypassing Chrome-targeted
@@ -14,7 +14,7 @@ news-scraper's Firefox engine beside the nodriver (Chrome over CDP) sidecar:
   - Playwright drives it over Firefox's Juggler protocol, which does not share
     Chrome's Runtime.enable CDP telltale.
   - Fingerprints are applied inside the binary, not by patched JS getters, and
-    window.webdriver is patched out at the binary level.
+    navigator.webdriver is patched out at the binary level.
 
 VERSIONS
 --------
@@ -52,7 +52,7 @@ ARCHITECTURE
 - Per request: a new context with its own fingerprint identity (AsyncNewContext)
   → navigate → wait out a Cloudflare interstitial if one appears → dwell or
   selector wait → extract → close. No cookies or storage shared between fetches.
-- Java sends the proxy URL, locale, referrer hint and timing. The sidecar owns
+- Java sends the proxy URL, locale, timezone, referrer hint and timing. The sidecar owns
   browser lifecycle, identity, route interception, navigation and extraction.
 
 IDENTITY PER CONTEXT
@@ -87,7 +87,7 @@ Configure via CAMOUFOX_HEADLESS:
                               camoufox manages (needs Xvfb installed); set
                               CAMOUFOX_VIRTUAL_DISPLAY_SIZE=1920x1080x24, as the
                               default display is 1x1
-  CAMOUFOX_HEADLESS=0       → headed on the host display
+  CAMOUFOX_HEADLESS=0       → headed, on a display the host must provide
 On 2026-10-11 the virtual display passed the same share of fetches as headless
 (15 of 35 each, before the challenge wait), so headless stays the default.
 
@@ -249,9 +249,8 @@ class CamouFoxFetchRequest(BaseModel):
     Java sends only region and navigation context. camoufox draws UA, screen,
     OS, canvas/WebGL and fonts per context — those fields are absent by design.
 
-    timezone_id is used only when there is no proxy_url (see IDENTITY PER
-    CONTEXT); accept_language is accepted and ignored, as Firefox derives the
-    header from locale_tag.
+    accept_language is accepted and ignored, as Firefox derives the header from
+    locale_tag.
     """
     url:                 str
     proxy_url:           str | None = Field(default=None)
@@ -273,9 +272,8 @@ class CamouFoxFetchResponse(BaseModel):
 
 # ── Application state ─────────────────────────────────────────────────────────
 
-# Holds the live browser instance across requests.
-# AsyncCamoufox context manager ownership lives in lifespan(); do not close
-# the browser outside of the lifespan teardown.
+# The live browser and what it was launched with. _launch_browser fills it and
+# _close_browser empties it; nothing else opens or closes the browser.
 _state: dict[str, object]            = {}
 _fetch_semaphore: asyncio.Semaphore | None = None
 
@@ -288,28 +286,15 @@ async def lifespan(application: FastAPI):
     global _fetch_semaphore
     _fetch_semaphore = asyncio.Semaphore(MAX_CONCURRENT_FETCHES)
 
-    # ── OS fingerprint ────────────────────────────────────────────────────────
-    #
-    # camoufox selects OS fingerprint at LAUNCH time. The OS choice governs UA,
-    # font set, screen resolution, and several navigator.* properties as an
-    # internally consistent bundle. Changing it per-request is not possible
-    # without relaunching the browser.
-    #
-    # CAMOUFOX_OS options: "windows" | "macos" | "linux" | "" (random each start)
-    # Default: not set → camoufox picks randomly on each process start.
-    # Production recommendation: CAMOUFOX_OS=windows (highest market share).
+    # ── OS (IDENTITY PER CONTEXT) ─────────────────────────────────────────────
     raw_os = os.environ.get("CAMOUFOX_OS", "").strip()
     os_arg: str | None = raw_os if raw_os in {"windows", "macos", "linux"} else None
     if os_arg:
-        log.info("camoufox OS fingerprint pinned to: %s", os_arg)
+        log.info("Every fetch presents one OS: %s", os_arg)
     else:
-        log.info("CAMOUFOX_OS not set — camoufox will pick OS fingerprint randomly.")
+        log.info("CAMOUFOX_OS not set — each fetch draws its own OS.")
 
-    # ── Headless mode ─────────────────────────────────────────────────────────
-    #
-    # CAMOUFOX_HEADLESS=1        → headless=True   (default)
-    # CAMOUFOX_HEADLESS=virtual  → headless="virtual" (camoufox-managed Xvfb)
-    # CAMOUFOX_HEADLESS=0        → headless=False  (requires host Xvfb)
+    # ── HEADLESS / HEADED MODE ────────────────────────────────────────────────
     raw_headless = os.environ.get("CAMOUFOX_HEADLESS", "1").strip()
     if raw_headless == "0":
         headless: bool | str = False
@@ -322,17 +307,6 @@ async def lifespan(application: FastAPI):
     launch_kwargs: dict = {"headless": headless, "exclude_addons": EXCLUDED_ADDONS}
     if os_arg:
         launch_kwargs["os"] = os_arg
-
-    # --no-sandbox is required when the process runs as root (uid 0).
-    # Running as root in production should be avoided; the service file should
-    # specify a non-root user. Kept as a guard for container environments.
-    if os.getuid() == 0:
-        launch_kwargs["args"] = ["--no-sandbox"]
-        log.warning(
-            "Running as root — passing --no-sandbox to Firefox. "
-            "This is a mild automation signal. Prefer a non-root user "
-            "in the service file."
-        )
 
     _state["launch_kwargs"] = launch_kwargs
     _state["os"] = os_arg
@@ -357,7 +331,7 @@ async def _launch_browser() -> None:
         "camoufox / Firefox launched. Version: %s | headless=%s | os=%s",
         getattr(browser, "version", "unknown"),
         _state["launch_kwargs"]["headless"],
-        _state["os"] or "random",
+        _state["os"] or "drawn per fetch",
     )
 
 
