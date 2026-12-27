@@ -118,7 +118,7 @@ import signal
 from contextlib import asynccontextmanager, suppress
 from enum import Enum
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import uvicorn
 from camoufox.async_api import AsyncCamoufox, AsyncNewContext
@@ -506,20 +506,17 @@ def _resolve_referrer_hint(raw: str) -> ReferrerHint:
 
 def _build_proxy_config(proxy_url: str) -> dict:
     """
-    Converts a DataImpulse-format proxy URL to the dict camoufox/playwright expects.
-
-    Python's urlparse percent-decodes username and password automatically, so
-    the URL-encoded credentials produced by Java's ProxySessionManager arrive
-    here as plain strings — the correct format for playwright's proxy config.
+    The proxy URL as the dict Playwright expects, with plain credentials. Java
+    percent-encodes them, and urlparse does not decode.
     """
     parsed = urlparse(proxy_url)
     config: dict = {
         "server": f"{parsed.scheme}://{parsed.hostname}:{parsed.port}",
     }
     if parsed.username:
-        config["username"] = parsed.username
+        config["username"] = unquote(parsed.username)
     if parsed.password:
-        config["password"] = parsed.password
+        config["password"] = unquote(parsed.password)
     return config
 
 
