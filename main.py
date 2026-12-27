@@ -95,9 +95,11 @@ On 2026-10-11 the virtual display passed the same share of fetches as headless
 
 MEMORY
 ------
-With the browser recycled every 50 fetches: ~1.3 GB PSS median, 1.57 GB peak
-over the 92-fetch run on 2026-10-11 (without recycling it climbed past 2.1 GB
-and kept going). Threads: ~210 median, 264 peak — so the unit's TasksMax must
+Five news pages peaked at 1.08 GB PSS on 2026-12-27. The last long run, 92 fetches
+on 2026-10-11, had a median of ~1.3 GB and a peak of 1.57 GB with the browser
+recycled every 50 fetches, and climbed past 2.1 GB without; it still had uBlock
+Origin, whose process alone could outgrow the unit (see EXCLUDED_ADDONS).
+Threads: ~210 median, 264 peak — so the unit's TasksMax must
 be well above 100, or Firefox cannot start threads and dies. See
 systemd/camoufox-python-fetcher.service for the limits.
 
@@ -121,6 +123,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 import uvicorn
+from camoufox import DefaultAddons
 from camoufox.async_api import AsyncCamoufox, AsyncNewContext
 from camoufox.utils import driver_pid
 from fastapi import FastAPI, HTTPException
@@ -163,6 +166,12 @@ BROWSER_RECYCLE_AFTER_FETCHES = 50
 
 # Firefox's own switch for "no exception for loopback" (PROXY AND LOOPBACK).
 LOOPBACK_THROUGH_PROXY = {"network.proxy.allow_hijacking_localhost": True}
+
+# camoufox adds uBlock Origin unless told not to, in whatever version is newest at install time. Its
+# process grew from 260 MB to over 1.8 GB within ten seconds on some pages, and the kernel then killed
+# Firefox. Without it, paired through the proxy (2 rounds of 9 sites, 2026-12-27), as many fetches
+# passed, for about the same traffic: _handle_route already blocks what weighs most.
+EXCLUDED_ADDONS = [DefaultAddons.UBO]
 
 # Aborting these is safe: no anti-bot sensor is delivered as an image or font.
 BLOCKED_RESOURCE_TYPES: frozenset[str] = frozenset({"image", "media", "font"})
@@ -303,7 +312,7 @@ async def lifespan(application: FastAPI):
         headless = True
 
     # ── Launch kwargs ─────────────────────────────────────────────────────────
-    launch_kwargs: dict = {"headless": headless}
+    launch_kwargs: dict = {"headless": headless, "exclude_addons": EXCLUDED_ADDONS}
     if os_arg:
         launch_kwargs["os"] = os_arg
 
