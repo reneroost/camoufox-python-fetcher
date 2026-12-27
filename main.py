@@ -248,7 +248,9 @@ class CamouFoxFetchRequest(BaseModel):
 class CamouFoxFetchResponse(BaseModel):
     html:        str | None = None
     final_url:   str | None = None
+    # The site's status; 0 when no answer of it arrived, and then error says why.
     status_code: int
+    error:       str | None = None
 
 # ── Application state ─────────────────────────────────────────────────────────
 
@@ -563,7 +565,7 @@ async def _execute_fetch(browser, req: CamouFoxFetchRequest) -> CamouFoxFetchRes
 
             if response is None:
                 log.error("Navigation returned None for %s", req.url)
-                return CamouFoxFetchResponse(html=None, final_url=None, status_code=0)
+                return CamouFoxFetchResponse(status_code=0, error="the navigation returned no response")
 
             status_code = response.status
             if status_code in CHALLENGE_STATUSES and await _is_cloudflare_interstitial(page, response):
@@ -615,6 +617,11 @@ async def _execute_fetch(browser, req: CamouFoxFetchRequest) -> CamouFoxFetchRes
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 
 
+def _first_line(exc: BaseException) -> str:
+    """The exception's type and first line, for the Java log; a driver's message goes on with its own call log."""
+    return f"{type(exc).__name__}: {(str(exc).splitlines() or [''])[0]}"
+
+
 @app.post("/api/v1/fetch", response_model=CamouFoxFetchResponse)
 async def execute_fetch(req: CamouFoxFetchRequest) -> CamouFoxFetchResponse:
     """
@@ -625,9 +632,9 @@ async def execute_fetch(req: CamouFoxFetchRequest) -> CamouFoxFetchResponse:
     afterFetch. A second request blocks here until the slot is free; the Java-side
     read timeout (sidecar timeout + 5 s grace) is the ultimate backstop.
 
-    Returns status_code=502 in the body (not an HTTP 502) for execution failures
-    so that the Java retry / circuit-breaker path fires. Raising an HTTP exception
-    here would bypass the Java retry engine entirely.
+    Execution failures return status_code=0 and the error in the body, so Java's
+    retry path handles them; a browser that cannot be relaunched is a 503, which
+    Java counts against the sidecar.
     """
     async with _fetch_semaphore:
         try:
@@ -639,7 +646,7 @@ async def execute_fetch(req: CamouFoxFetchRequest) -> CamouFoxFetchResponse:
             return await _execute_fetch(browser, req)
         except Exception as exc:
             log.exception("camoufox fetch failed for %s: %s", req.url, exc)
-            return CamouFoxFetchResponse(html=None, final_url=None, status_code=502)
+            return CamouFoxFetchResponse(status_code=0, error=_first_line(exc))
 
 
 @app.get("/api/v1/browser-version")
