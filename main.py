@@ -59,14 +59,12 @@ IDENTITY PER CONTEXT
 --------------------
 Every fetch gets a fresh identity — UA, screen, WebGL, fonts, voices, audio
 noise — drawn by camoufox's fingerprint generator, so fetches from many exit
-IPs do not all present one device. With a proxy, the context's timezone and
-WebRTC IP come from the proxy's actual exit IP (camoufox looks it up through
-the proxy at ip-api.com). The exit country is random in production, so the
-timezone_id Java sends would contradict the IP; it is used only without a
-proxy. Accept-Language is left to Firefox, which derives it from the locale
-and keeps it identical to navigator.languages. If the exit lookup fails, the
-fetch fails and Java retries it on a fresh exit, rather than sending the
-host's timezone from behind a foreign IP.
+IPs do not all present one device. Accept-Language is left to Firefox, which
+derives it from the locale and keeps it identical to navigator.languages.
+
+The timezone is the one Java sends for the source's region. It rarely matches the
+exit's: the proxy gives every connection another exit, in any country, so there is
+no one timezone to match. A lookup would describe an exit the page does not use.
 
 CAMOUFOX_OS pins the OS of the drawn identities ("windows" | "macos" | "linux");
 unset, each context draws its own.
@@ -544,23 +542,23 @@ async def _execute_fetch(browser, req: CamouFoxFetchRequest) -> CamouFoxFetchRes
     storage and fingerprint are never shared between fetches. This function
     sets the per-request variables:
       - locale (navigator.language and Accept-Language)
-      - proxy (per-session DataImpulse sticky credentials), from whose exit IP
-        camoufox derives the timezone and WebRTC IP
+      - proxy and timezone
       - referrer (per-attempt navigation origin variation)
     """
     # One deadline for the whole fetch. Java reads for timeout_seconds plus five
     # seconds of grace, and a read timeout there counts as the sidecar being
-    # down — so the exit lookup, navigation and challenge wait all spend from
-    # the same budget rather than each taking its own.
+    # down — so navigation and the challenge wait spend from the same budget
+    # rather than each taking its own.
     deadline     = asyncio.get_running_loop().time() + req.timeout_seconds
     hint         = _resolve_referrer_hint(req.referrer_hint)
     referrer_url = _REFERRER_URL[hint]
 
-    context_kwargs: dict = {"locale": req.locale_tag}
+    context_kwargs: dict = {"locale": req.locale_tag, "timezone_id": req.timezone_id}
     if req.proxy_url:
         context_kwargs["proxy"] = _build_proxy_config(req.proxy_url)
-    else:
-        context_kwargs["timezone_id"] = req.timezone_id
+        # Without one camoufox asks ip-api.com for the exit's. No page sees it: behind a proxy
+        # Firefox gives WebRTC no address at all (proxy_only_if_behind_proxy, in camoufox.cfg).
+        context_kwargs["webrtc_ip"] = "0.0.0.0"
 
     context = await AsyncNewContext(browser, os=_state.get("os"), **context_kwargs)
     try:
