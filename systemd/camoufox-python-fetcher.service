@@ -16,8 +16,8 @@ After=network.target
 
 [Service]
 Type=exec
-User=renx
-Group=renx
+User=rene
+Group=rene
 WorkingDirectory=/srv/mostreadnews/camoufox-python-fetcher
 
 # Prevent privilege escalation & isolate filesystem namespaces
